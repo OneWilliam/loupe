@@ -1,5 +1,5 @@
 $ErrorActionPreference = 'Stop'
-$version = (Get-Content windows/VERSION -Raw).Trim()
+$version = (Get-Content windows/VERSION -Raw).Trim().TrimStart('v')
 if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid release version' }
 $compiler = Join-Path $env:RUNNER_TEMP 'inno-6.7.4.exe'
 $tools = Join-Path $env:RUNNER_TEMP 'InnoSetup'

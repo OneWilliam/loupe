@@ -43,12 +43,12 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo fmt --all
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $version = (Get-Content windows/VERSION -Raw).Trim()
+          $version = (Get-Content windows/VERSION -Raw).Trim().TrimStart('v')
           if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Bad version" }
           "LOUPE_VERSION=$version" >> $env:GITHUB_ENV
           $manifest = (Get-Content Cargo.toml -Raw).Replace('version = "0.1.0"', ('version = "' + $version + '"'))
           Set-Content Cargo.toml $manifest -NoNewline -Encoding utf8
-          $lock = (Get-Content Cargo.lock -Raw) -replace '(?m)(name = "loupe-[a-z-]+"\r?\nversion = ")0\.1\.0"', ('${1}' + $version + '"')
+          $lock = (Get-Content Cargo.lock -Raw) -replace '(?m)(name = "loupe-[a-z0-9-]+"\r?\nversion = ")0\.1\.0"', ('${1}' + $version + '"')
           Set-Content Cargo.lock $lock -NoNewline -Encoding utf8
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
