@@ -19,11 +19,12 @@ fn checks_enabled(version: &str, data_dir_overridden: bool, test_tag: bool) -> b
 }
 
 fn enabled() -> bool {
-    checks_enabled(
-        env!("CARGO_PKG_VERSION"),
-        std::env::var_os("LOUPE_DATA_DIR").is_some(),
-        std::env::var_os("LOUPE_UPDATE_TEST_TAG").is_some(),
-    )
+    !cfg!(windows)
+        && checks_enabled(
+            env!("CARGO_PKG_VERSION"),
+            std::env::var_os("LOUPE_DATA_DIR").is_some(),
+            std::env::var_os("LOUPE_UPDATE_TEST_TAG").is_some(),
+        )
 }
 
 #[derive(Default)]
@@ -54,6 +55,9 @@ impl Global for Updater {}
 
 /// Installs updater state before token discovery and checks once an hour.
 pub fn start(cx: &mut App) {
+    if cfg!(windows) {
+        return;
+    }
     cx.set_global(Updater {
         rolled_back: loupe_update::rolled_back(&notice_path(), env!("CARGO_PKG_VERSION")),
         ..Updater::default()
@@ -88,6 +92,9 @@ fn notice_path() -> std::path::PathBuf {
 /// Tells a waiting install helper that this version reached its first screen, so
 /// the previous version can go. Does nothing outside an install.
 pub fn confirm_start() {
+    if cfg!(windows) {
+        return;
+    }
     if let Ok(executable) = std::env::current_exe()
         && let Err(error) = loupe_update::confirm_start(&executable)
     {

@@ -1,3 +1,5 @@
+> **[Unofficial Windows x64 fork](WINDOWS.md)** · [Download from Actions](https://github.com/OneWilliam/loupe/actions/workflows/windows.yml) · The original documentation below covers macOS and Linux.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/logo-wordmark-dark.svg">
   <img src="assets/logo-wordmark-light.svg" height="56" alt="Loupe">

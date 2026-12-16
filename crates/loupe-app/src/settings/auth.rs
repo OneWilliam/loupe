@@ -102,7 +102,14 @@ fn gh_cli_token() -> Option<String> {
         .into_iter()
         .filter(|path| Path::new(path).exists());
     fixed.chain(std::iter::once("gh")).find_map(|program| {
-        let output = Command::new(program)
+        let mut command = Command::new(program);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // CREATE_NO_WINDOW keeps gh from flashing a console on startup.
+            command.creation_flags(0x0800_0000);
+        }
+        let output = command
             .args(["auth", "token"])
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())

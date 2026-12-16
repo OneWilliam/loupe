@@ -811,11 +811,17 @@ pub fn delete_secret(secret: Secret) -> anyhow::Result<()> {
     SecretStore::current().delete(secret)
 }
 
+#[cfg(windows)]
+mod dpapi;
+
 mod files {
     use std::path::Path;
 
     pub fn read(dir: &Path, account: &str) -> Option<String> {
-        let value = std::fs::read_to_string(dir.join(account)).ok()?;
+        let bytes = std::fs::read(dir.join(account)).ok()?;
+        #[cfg(windows)]
+        let bytes = super::dpapi::unprotect(&bytes).ok()?;
+        let value = std::str::from_utf8(&bytes).ok()?;
         let value = value.trim();
         (!value.is_empty()).then(|| value.to_owned())
     }
@@ -837,7 +843,12 @@ mod files {
             }
             options.mode(0o600);
         }
-        std::io::Write::write_all(&mut options.open(&path)?, value.as_bytes())?;
+        let bytes = value.as_bytes();
+        #[cfg(windows)]
+        let encrypted = super::dpapi::protect(bytes)?;
+        #[cfg(windows)]
+        let bytes = encrypted.as_slice();
+        std::io::Write::write_all(&mut options.open(&path)?, bytes)?;
         Ok(())
     }
 
@@ -904,7 +915,7 @@ mod keychain {
     }
 }
 
-/// `~/Library/Application Support/Loupe` on macOS, `$XDG_CONFIG_HOME/loupe`
+/// `%LOCALAPPDATA%\Loupe` on Windows, Application Support on macOS, `$XDG_CONFIG_HOME/loupe`
 /// (or `~/.config/loupe`) elsewhere. `LOUPE_DATA_DIR` overrides both.
 /// Under `cargo test`, a folder of the test's own; see [`test_data_dir`].
 pub fn data_dir() -> PathBuf {
@@ -914,7 +925,18 @@ pub fn data_dir() -> PathBuf {
     if cfg!(test) {
         return test_data_dir();
     }
+    #[cfg(windows)]
+    {
+        let local = std::env::var_os("LOCALAPPDATA")
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::home_dir().map(|home| home.join("AppData/Local")))
+            .expect("Windows user profile required");
+        return local.join("Loupe");
+    }
+    #[cfg(not(windows))]
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    #[cfg(not(windows))]
     if cfg!(target_os = "macos") {
         home.join("Library/Application Support/Loupe")
     } else {
@@ -1534,6 +1556,11 @@ mod tests {
         assert_eq!(store.load(Secret::T3Token), None);
 
         store.save(Secret::T3Token, "  dummy-value\n").unwrap();
+        #[cfg(windows)]
+        {
+            let bytes = std::fs::read(dir.join(Secret::T3Token.file_name())).unwrap();
+            assert!(!bytes.windows(11).any(|part| part == b"dummy-value"));
+        }
         assert_eq!(store.load(Secret::T3Token).as_deref(), Some("dummy-value"));
         assert_eq!(store.load(Secret::GitHubToken), None);
 

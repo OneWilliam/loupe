@@ -30,6 +30,9 @@ similar = { workspace = true, features = ["unicode"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+
 [dev-dependencies]
 # GPUI's test platform (`TestAppContext`, `debug_bounds`) for UI tests. Taken
 # from `gpui-pre` itself: gpui-kit's own `test-support` drags `gpui-fast` into

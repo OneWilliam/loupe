@@ -187,8 +187,13 @@ pub fn prepare(token: &str, release: &Release, target: &Path) -> Result<PathBuf>
             );
             fs::remove_file(path)?;
         } else {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+            }
+            #[cfg(not(unix))]
+            bail!("Automatic installation requires Unix");
         }
         Ok(stage.clone())
     })();

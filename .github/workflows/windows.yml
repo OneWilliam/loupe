@@ -1,0 +1,68 @@
+name: Windows x64
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: loupe-windows-x64
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_RELEASE_LTO: "off"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check Windows SDK and pinned Rust toolchain
+        shell: pwsh
+        run: |
+          $fxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\fxc.exe" |
+            Sort-Object { [version]$_.Directory.Parent.Name } -Descending |
+            Select-Object -First 1
+          if (!$fxc) { throw "Windows SDK shader compiler not found" }
+          "GPUI_FXC_PATH=$($fxc.FullName)" >> $env:GITHUB_ENV
+          rustup toolchain install
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo fmt --all --check
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+      - name: Build Loupe
+        run: cargo build --locked --release --bin loupe
+      - name: Verify and package Windows executable
+        shell: pwsh
+        run: |
+          $exe = Resolve-Path target/release/loupe.exe
+          $stream = [IO.BinaryReader]::new([IO.File]::OpenRead($exe.Path))
+          try {
+            $stream.BaseStream.Position = 0x3c
+            $stream.BaseStream.Position = $stream.ReadUInt32()
+            if ($stream.ReadUInt32() -ne 0x4550 -or $stream.ReadUInt16() -ne 0x8664) {
+              throw "Expected an x64 PE executable"
+            }
+            $stream.BaseStream.Position += 18 + 68
+            if ($stream.ReadUInt16() -ne 2) { throw "Expected a Windows GUI application" }
+          } finally { $stream.Dispose() }
+          New-Item -ItemType Directory -Path dist
+          Copy-Item $exe.Path dist/Loupe.exe
+          Copy-Item LICENSE, WINDOWS.md dist/
+          $hash = (Get-FileHash dist/Loupe.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  Loupe.exe" | Set-Content dist/SHA256SUMS.txt -Encoding ascii
+          "Source: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/tree/$env:GITHUB_SHA" |
+            Set-Content dist/SOURCE.txt -Encoding ascii
+          "Loupe.exe SHA-256: $hash" >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Loupe-windows-x64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30

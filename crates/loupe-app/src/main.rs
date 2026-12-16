@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 // GPUI derive macros name the `gpui` crate; gpui-kit documents this alias.
 extern crate gpui_kit as gpui;
 
@@ -58,13 +60,14 @@ fn main() {
             window_bounds: Some(WindowBounds::centered(size(px(width), px(height)), cx)),
             titlebar: Some(TitlebarOptions {
                 title: Some(format!("Loupe {}", env!("CARGO_PKG_VERSION")).into()),
-                appears_transparent: true,
+                // Keep the native caption and system buttons on Windows.
+                appears_transparent: !cfg!(windows),
                 // Centered in the 40 px top bar that holds the tabs.
                 traffic_light_position: Some(point(px(14.), px(14.))),
             }),
             // macOS ignores drag areas in GPUI content; `ui::WindowDragArea`
             // moves and zooms the window itself.
-            app_owns_titlebar_drag: true,
+            app_owns_titlebar_drag: !cfg!(windows),
             window_background: theme::window_background(),
             window_min_size: Some(size(px(900.), px(560.))),
             // Linux docks match it to the desktop entry `desktop::install` writes, for the icon.
