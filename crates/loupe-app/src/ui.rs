@@ -55,9 +55,33 @@ pub const HEADER_HEIGHT: Pixels = px(44.);
 /// `prevent_default`) are left to that child.
 pub trait WindowDragArea {
     fn window_drag_area(self) -> Self;
+    fn with_caption(self, height: Pixels) -> AnyElement;
 }
 
 impl WindowDragArea for Stateful<Div> {
+    fn with_caption(self, height: Pixels) -> AnyElement {
+        if cfg!(windows) {
+            // The kit reserves space for the system hit targets outside the tab
+            // scroller. Leave tab drags and button presses to their own handlers.
+            gpui_kit::component::TitleBar::new()
+                .h(height)
+                .pl_0()
+                .child(
+                    self.flex_1().min_w_0().h_full().on_mouse_down(
+                        MouseButton::Left,
+                        |_, window, cx| {
+                            if window.default_prevented() {
+                                cx.stop_propagation();
+                            }
+                        },
+                    ),
+                )
+                .into_any_element()
+        } else {
+            self.window_drag_area().into_any_element()
+        }
+    }
+
     fn window_drag_area(self) -> Self {
         self.window_control_area(WindowControlArea::Drag)
             .on_mouse_down(MouseButton::Left, |event, window, cx| {

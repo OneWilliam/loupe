@@ -1,14 +1,21 @@
 //! GitHub release discovery and staged installation. No credentials are persisted.
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
+#[cfg(not(windows))]
+use std::process::Command;
 use std::{
     fs,
     io::Read,
     path::{Path, PathBuf},
-    process::Command,
     time::Duration,
 };
 
+#[cfg(windows)]
+pub mod windows;
+
+#[cfg(windows)]
+const API: &str = "https://api.github.com/repos/OneWilliam/loupe";
+#[cfg(not(windows))]
 const API: &str = "https://api.github.com/repos/IsraelAraujo70/loupe";
 
 #[derive(Clone, Deserialize)]
@@ -60,12 +67,13 @@ pub fn check(token: &str, current: &str, test_tag: Option<&str>) -> Result<Optio
         }
         None => format!("{API}/releases/latest"),
     };
-    let mut response = match agent()
-        .get(&url)
-        .header("User-Agent", "Loupe-updater")
-        .header("Authorization", &format!("Bearer {token}"))
-        .call()
-    {
+    let request = agent().get(&url).header("User-Agent", "Loupe-updater");
+    let request = if cfg!(windows) {
+        request
+    } else {
+        request.header("Authorization", &format!("Bearer {token}"))
+    };
+    let mut response = match request.call() {
         Ok(response) => response,
         Err(ureq::Error::StatusCode(404)) => return Ok(None),
         Err(_) => bail!("Could not check GitHub releases"),
@@ -88,6 +96,7 @@ pub fn check(token: &str, current: &str, test_tag: Option<&str>) -> Result<Optio
 
 fn asset_name() -> Result<&'static str> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "x86_64") => Ok("Loupe.exe"),
         ("linux", "x86_64") => Ok("loupe-linux-x86_64"),
         ("macos", "aarch64") => Ok("loupe-macos-aarch64.zip"),
         _ => bail!("No update is available for this platform"),
@@ -115,6 +124,16 @@ pub fn install_target(executable: &Path) -> Result<PathBuf> {
 /// Downloads beside the installation and verifies GitHub's SHA-256 before extraction.
 /// A unique staging directory also acts as the install lock. Failed attempts clean it.
 pub fn prepare(token: &str, release: &Release, target: &Path) -> Result<PathBuf> {
+    prepare_with_progress(token, release, target, |_| {})
+}
+
+/// Reports each whole percentage once, using the byte count from the release.
+pub fn prepare_with_progress(
+    token: &str,
+    release: &Release,
+    target: &Path,
+    mut progress: impl FnMut(u8),
+) -> Result<PathBuf> {
     let asset = release
         .assets
         .iter()
@@ -134,66 +153,73 @@ pub fn prepare(token: &str, release: &Release, target: &Path) -> Result<PathBuf>
         .parent()
         .context("Missing install directory")?
         .join(".loupe-update");
+    #[cfg(windows)]
+    windows::clean_finished(&stage);
     fs::create_dir(&stage).context("Update already staged, or installation is not writable")?;
     let result = (|| {
         let path = stage.join("download");
-        let mut response = agent()
+        let request = agent()
             .get(format!("{API}/releases/assets/{}", asset.id))
             .header("User-Agent", "Loupe-updater")
-            .header("Accept", "application/octet-stream")
-            .header("Authorization", &format!("Bearer {token}"))
+            .header("Accept", "application/octet-stream");
+        let request = if cfg!(windows) {
+            request
+        } else {
+            request.header("Authorization", &format!("Bearer {token}"))
+        };
+        let mut response = request
             .call()
             .map_err(|_| anyhow::anyhow!("Could not download update"))?;
         let mut file = fs::File::create(&path)?;
-        let copied = std::io::copy(
-            &mut response.body_mut().as_reader().take(asset.size + 1),
-            &mut file,
-        )?;
-        ensure!(copied == asset.size, "Incomplete update download");
+        download(response.body_mut().as_reader(), &mut file, asset.size, &mut progress)?;
         file.sync_all()?;
-        let output = if cfg!(target_os = "macos") {
-            Command::new("/usr/bin/shasum")
-                .args(["-a", "256"])
-                .arg(&path)
-                .output()?
-        } else {
-            Command::new("sha256sum").arg(&path).output()?
-        };
-        ensure!(
-            output.status.success()
-                && String::from_utf8_lossy(&output.stdout)
-                    .split_whitespace()
-                    .next()
-                    == Some(digest),
-            "Update checksum mismatch"
-        );
-        if cfg!(target_os = "macos") {
-            ensure!(
-                Command::new("/usr/bin/ditto")
-                    .args(["-x", "-k"])
+        drop(file);
+        #[cfg(windows)]
+        {
+            windows::verify(&path, digest)?;
+            fs::write(stage.join("digest"), digest)?;
+        }
+        #[cfg(unix)]
+        {
+            let output = if cfg!(target_os = "macos") {
+                Command::new("/usr/bin/shasum")
+                    .args(["-a", "256"])
                     .arg(&path)
-                    .arg(&stage)
-                    .status()?
-                    .success(),
-                "Could not extract update"
-            );
+                    .output()?
+            } else {
+                Command::new("sha256sum").arg(&path).output()?
+            };
             ensure!(
-                Command::new("/usr/bin/codesign")
-                    .args(["--verify", "--deep", "--strict"])
-                    .arg(stage.join("Loupe.app"))
-                    .status()?
-                    .success(),
-                "Invalid app signature"
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout)
+                        .split_whitespace()
+                        .next()
+                        == Some(digest),
+                "Update checksum mismatch"
             );
-            fs::remove_file(path)?;
-        } else {
-            #[cfg(unix)]
-            {
+            if cfg!(target_os = "macos") {
+                ensure!(
+                    Command::new("/usr/bin/ditto")
+                        .args(["-x", "-k"])
+                        .arg(&path)
+                        .arg(&stage)
+                        .status()?
+                        .success(),
+                    "Could not extract update"
+                );
+                ensure!(
+                    Command::new("/usr/bin/codesign")
+                        .args(["--verify", "--deep", "--strict"])
+                        .arg(stage.join("Loupe.app"))
+                        .status()?
+                        .success(),
+                    "Invalid app signature"
+                );
+                fs::remove_file(path)?;
+            } else {
                 use std::os::unix::fs::PermissionsExt;
                 fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
             }
-            #[cfg(not(unix))]
-            bail!("Automatic installation requires Unix");
         }
         Ok(stage.clone())
     })();
@@ -203,6 +229,39 @@ pub fn prepare(token: &str, release: &Release, target: &Path) -> Result<PathBuf>
     result
 }
 
+fn download(
+    mut reader: impl Read,
+    writer: &mut impl std::io::Write,
+    size: u64,
+    mut progress: impl FnMut(u8),
+) -> Result<()> {
+    ensure!(size > 0, "Empty update");
+    let mut buf = [0u8; 64 * 1024];
+    let mut received = 0;
+    let mut last = 0;
+    progress(0);
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        received += n as u64;
+        ensure!(received <= size, "Oversized update");
+        writer.write_all(&buf[..n])?;
+        let percent = (received * 100 / size) as u8;
+        if percent > last {
+            last = percent;
+            progress(percent);
+        }
+    }
+    ensure!(received == size, "Incomplete update download");
+    Ok(())
+}
+
+#[cfg(windows)]
+pub use windows::{confirm_start, install};
+
+#[cfg(not(windows))]
 /// Starts a helper that waits for this process to exit, replaces the installation,
 /// and restarts it. The helper keeps the previous version until the new one calls
 /// [`confirm_start`]; if the new one exits first, the helper puts the previous
@@ -238,6 +297,7 @@ pub fn install(stage: &Path, target: &Path, tag: &str, notice: &Path) -> Result<
 /// Tells a waiting install helper that this freshly installed version started
 /// well, so it drops the previous version. Call it once the first screen is drawn.
 /// Returns whether an install was waiting; without one it does nothing.
+#[cfg(not(windows))]
 pub fn confirm_start(executable: &Path) -> Result<bool> {
     let stage = install_target(executable)?
         .parent()
@@ -259,6 +319,7 @@ pub fn confirm_start(executable: &Path) -> Result<bool> {
     Ok(false)
 }
 
+#[cfg(not(windows))]
 fn helper_alive(stage: &Path) -> bool {
     let Ok(pid) = fs::read_to_string(stage.join("helper")) else {
         return false;
@@ -292,6 +353,20 @@ pub fn rolled_back(notice: &Path, current: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::stable;
+
+    #[test]
+    fn progress_is_monotonic_and_bad_sizes_fail() {
+        let bytes = vec![9; 131072];
+        let mut out = Vec::new();
+        let mut seen = Vec::new();
+        super::download(&bytes[..], &mut out, bytes.len() as u64, |p| seen.push(p)).unwrap();
+        assert_eq!(out, bytes);
+        assert_eq!(seen, [0, 50, 100]);
+        for n in [0, 1, 3] {
+            assert!(super::download(&[1, 2][..], &mut Vec::new(), n, |_| {}).is_err());
+        }
+    }
+
     #[test]
     fn stable_versions_order_numerically_and_exclude_prereleases() {
         assert!(stable("v0.1.10") > stable("v0.1.9"));

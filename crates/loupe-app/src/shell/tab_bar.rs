@@ -1067,7 +1067,6 @@ pub(super) fn render(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyE
         .pr(px(8.))
         .gap_1()
         .items_center()
-        .window_drag_area()
         .child(
             ui::icon_button(
                 "toggle-sidebar",
@@ -1121,7 +1120,7 @@ pub(super) fn render(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyE
                 }),
         )
         .child(crate::updater::render(cx))
-        .into_any_element()
+        .with_caption(TOP_BAR_HEIGHT)
 }
 
 /// A pane's own row of tabs, over its page, once the window is split.

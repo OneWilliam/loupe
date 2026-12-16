@@ -1459,7 +1459,7 @@ fn splash(cx: &App) -> impl IntoElement {
                 .h(TITLE_BAR_HEIGHT)
                 .w_full()
                 .flex_none()
-                .window_drag_area(),
+                .with_caption(TITLE_BAR_HEIGHT),
         )
         .child(
             v_flex()

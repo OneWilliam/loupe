@@ -3936,6 +3936,7 @@ dependencies = [
  "anyhow",
  "loupe-test-support",
  "serde",
+ "sha2 0.10.9",
  "ureq",
 ]
 

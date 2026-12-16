@@ -1,5 +1,6 @@
 //! Quiet release checks and an explicit install-and-restart action.
 use crate::services;
+use futures::StreamExt as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::{
     App, Context, Global, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -19,7 +20,7 @@ fn checks_enabled(version: &str, data_dir_overridden: bool, test_tag: bool) -> b
 }
 
 fn enabled() -> bool {
-    !cfg!(windows)
+    std::env::var_os("LOUPE_OFFLINE").is_none()
         && checks_enabled(
             env!("CARGO_PKG_VERSION"),
             std::env::var_os("LOUPE_DATA_DIR").is_some(),
@@ -47,6 +48,7 @@ enum Status {
 struct Updater {
     token: Option<String>,
     status: Status,
+    progress: Option<u8>,
     /// A release the install helper took back out because it quit before its
     /// first screen. It is not offered again; a newer release is.
     rolled_back: Option<String>,
@@ -55,13 +57,14 @@ impl Global for Updater {}
 
 /// Installs updater state before token discovery and checks once an hour.
 pub fn start(cx: &mut App) {
-    if cfg!(windows) {
-        return;
-    }
     cx.set_global(Updater {
         rolled_back: loupe_update::rolled_back(&notice_path(), env!("CARGO_PKG_VERSION")),
         ..Updater::default()
     });
+    if cfg!(windows) {
+        // The fork is public. Never forward a workspace credential to it.
+        check(cx);
+    }
     cx.spawn(async move |cx| {
         loop {
             cx.background_executor()
@@ -75,7 +78,7 @@ pub fn start(cx: &mut App) {
 
 /// Reuses exactly the account credential selected by the sign-in flow.
 pub fn set_token(token: Option<String>, cx: &mut App) {
-    if cx.try_global::<Updater>().is_none() {
+    if cfg!(windows) || cx.try_global::<Updater>().is_none() {
         return;
     }
     let updater = cx.global_mut::<Updater>();
@@ -85,16 +88,13 @@ pub fn set_token(token: Option<String>, cx: &mut App) {
 }
 
 /// Where the install helper records a release it rolled back.
-fn notice_path() -> std::path::PathBuf {
+pub(crate) fn notice_path() -> std::path::PathBuf {
     crate::store::data_dir().join("update-rolled-back")
 }
 
 /// Tells a waiting install helper that this version reached its first screen, so
 /// the previous version can go. Does nothing outside an install.
 pub fn confirm_start() {
-    if cfg!(windows) {
-        return;
-    }
     if let Ok(executable) = std::env::current_exe()
         && let Err(error) = loupe_update::confirm_start(&executable)
     {
@@ -104,18 +104,19 @@ pub fn confirm_start() {
 
 fn check(cx: &mut App) {
     let state = cx.global::<Updater>();
-    if matches!(state.status, Status::Installing) || !enabled() {
+    if matches!(state.status, Status::Installing | Status::Checking) || !enabled() {
         return;
     }
-    let Some(token) = state.token.clone().filter(|v| !v.is_empty()) else {
+    let token = state.token.clone();
+    if !cfg!(windows) && token.as_deref().is_none_or(str::is_empty) {
         return;
-    };
+    }
     // A release already found stays on screen while the next check runs.
     if !matches!(state.status, Status::Available(_)) {
         cx.global_mut::<Updater>().status = Status::Checking;
         cx.refresh_windows();
     }
-    let task_token = token.clone();
+    let task_token = token.clone().unwrap_or_default();
     let work = services::background(cx, move || {
         let test = std::env::var("LOUPE_UPDATE_TEST_TAG").ok();
         loupe_update::check(&task_token, env!("CARGO_PKG_VERSION"), test.as_deref())
@@ -124,7 +125,7 @@ fn check(cx: &mut App) {
         let result = work.await;
         cx.update(|cx| {
             let state = cx.global_mut::<Updater>();
-            if state.token.as_ref() != Some(&token) || matches!(state.status, Status::Installing) {
+            if state.token != token || matches!(state.status, Status::Installing) {
                 return;
             }
             match result {
@@ -161,6 +162,7 @@ pub enum UpdateState {
     CheckFailed,
     /// A newer release, by its tag.
     Available(String),
+    Downloading(u8),
     Installing,
     InstallFailed,
     /// This release, by its tag, quit before its first screen and was taken back
@@ -176,7 +178,7 @@ pub fn state(cx: &App) -> UpdateState {
     let Some(updater) = cx.try_global::<Updater>() else {
         return UpdateState::SignedOut;
     };
-    if updater.token.as_deref().is_none_or(str::is_empty) {
+    if !cfg!(windows) && updater.token.as_deref().is_none_or(str::is_empty) {
         return UpdateState::SignedOut;
     }
     // A running check shows as Checking, so Settings can show its spinner.
@@ -191,7 +193,7 @@ pub fn state(cx: &App) -> UpdateState {
         Status::Current => UpdateState::UpToDate,
         Status::CheckFailed => UpdateState::CheckFailed,
         Status::Available(release) => UpdateState::Available(release.tag_name.clone()),
-        Status::Installing => UpdateState::Installing,
+        Status::Installing => updater.progress.map_or(UpdateState::Installing, UpdateState::Downloading),
         Status::Failed => UpdateState::InstallFailed,
     }
 }
@@ -218,14 +220,29 @@ fn accept(cx: &mut App) {
         return;
     };
     let release = release.clone();
-    let Some(token) = state.token.clone() else {
-        return;
-    };
-    cx.global_mut::<Updater>().status = Status::Installing;
+    let token = state.token.clone().unwrap_or_default();
+    let updater = cx.global_mut::<Updater>();
+    updater.status = Status::Installing;
+    updater.progress = Some(0);
+    let (tx, mut rx) = futures::channel::mpsc::unbounded::<u8>();
+    cx.spawn(async move |cx| {
+        while let Some(percent) = rx.next().await {
+            cx.update(|cx| {
+                let updater = cx.global_mut::<Updater>();
+                if matches!(updater.status, Status::Installing) {
+                    updater.progress = (percent < 100).then_some(percent);
+                    cx.refresh_windows();
+                }
+            });
+        }
+    })
+    .detach();
     cx.refresh_windows();
     let work = services::background(cx, move || -> anyhow::Result<()> {
         let target = loupe_update::install_target(&std::env::current_exe()?)?;
-        let stage = loupe_update::prepare(&token, &release, &target)?;
+        let stage = loupe_update::prepare_with_progress(&token, &release, &target, |percent| {
+            let _ = tx.unbounded_send(percent);
+        })?;
         loupe_update::install(&stage, &target, &release.tag_name, &notice_path())
     });
     cx.spawn(async move |cx| {
@@ -273,10 +290,16 @@ pub fn render<T: 'static>(cx: &mut Context<T>) -> impl IntoElement {
                     release.tag_name
                 ),
             ),
-            Some(Status::Installing) => (
-                "Installing update…".to_owned(),
-                "The update is installing.".to_owned(),
-            ),
+            Some(Status::Installing) => match state(cx) {
+                UpdateState::Downloading(percent) => (
+                    format!("Downloading {percent}%"),
+                    format!("Downloading the update · {percent}%"),
+                ),
+                _ => (
+                    "Installing update…".to_owned(),
+                    "The update is installing.".to_owned(),
+                ),
+            },
             Some(Status::Failed) => (
                 "Update failed".to_owned(),
                 "The update failed. Try again.".to_owned(),

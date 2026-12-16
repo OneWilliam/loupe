@@ -1,4 +1,4 @@
-> **[Unofficial Windows x64 fork](WINDOWS.md)** � [Download from Actions](https://github.com/OneWilliam/loupe/actions/workflows/windows.yml) � The original documentation below covers macOS and Linux.
+> **[Unofficial Windows x64 fork](WINDOWS.md)** · [Installer and portable EXE](https://github.com/OneWilliam/loupe/releases/latest) · The original documentation below covers macOS and Linux.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/logo-wordmark-dark.svg">
@@ -99,7 +99,7 @@ On Linux, Cmd is the Super key.
 | Cmd+Shift+A | Search the open tabs, in every pane |
 | Cmd+T | New tab |
 | Cmd+W | Close the tab |
-| Cmd+1 … Cmd+8, Cmd+9 | The tab at that position, the last tab |
+| Cmd+1 â€¦ Cmd+8, Cmd+9 | The tab at that position, the last tab |
 | Ctrl+Tab, Ctrl+Shift+Tab | The next tab, the previous tab |
 | Cmd+[ , Cmd+] | Back, forward in the tab |
 | Cmd+click, right-click > Open in new tab | Open a pull request or issue in a new tab |

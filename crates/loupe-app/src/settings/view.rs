@@ -1129,6 +1129,7 @@ fn updates_row(entry: &Entry, colors: Palette, cx: &App) -> AnyElement {
         UpdateState::UpToDate => "Loupe is up to date.".into(),
         UpdateState::CheckFailed => "Could not reach the releases. Try again later.".into(),
         UpdateState::Available(tag) => format!("Loupe {tag} is available.").into(),
+        UpdateState::Downloading(percent) => format!("Downloading update… {percent}%").into(),
         UpdateState::Installing => "Installing the update…".into(),
         UpdateState::InstallFailed => "The update failed.".into(),
         UpdateState::RolledBack(tag) => {
@@ -1150,13 +1151,18 @@ fn updates_row(entry: &Entry, colors: Palette, cx: &App) -> AnyElement {
         _ => Button::new("update-check")
             .outline()
             .control()
-            .label("Check for updates")
+            .label(match state {
+                UpdateState::Downloading(_) => "Downloading…",
+                UpdateState::Installing => "Installing…",
+                _ => "Check for updates",
+            })
             .loading(state == UpdateState::Checking)
             .disabled(matches!(
                 state,
                 UpdateState::Disabled
                     | UpdateState::SignedOut
                     | UpdateState::Checking
+                    | UpdateState::Downloading(_)
                     | UpdateState::Installing
             ))
             .on_click(|_, _, cx| updater::check_now(cx)),

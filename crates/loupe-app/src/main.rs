@@ -29,6 +29,10 @@ use crate::shell::Workspace;
 use crate::store::Settings;
 
 fn main() {
+    #[cfg(windows)]
+    if loupe_update::windows::run_helper(updater::notice_path) {
+        return;
+    }
     desktop::install();
     let app = gpui_kit::application().with_assets(assets::LoupeAssets);
     // macOS hands over `loupe://` URLs and the links Finicky sends; the
@@ -60,14 +64,13 @@ fn main() {
             window_bounds: Some(WindowBounds::centered(size(px(width), px(height)), cx)),
             titlebar: Some(TitlebarOptions {
                 title: Some(format!("Loupe {}", env!("CARGO_PKG_VERSION")).into()),
-                // Keep the native caption and system buttons on Windows.
-                appears_transparent: !cfg!(windows),
+                appears_transparent: true,
                 // Centered in the 40 px top bar that holds the tabs.
                 traffic_light_position: Some(point(px(14.), px(14.))),
             }),
             // macOS ignores drag areas in GPUI content; `ui::WindowDragArea`
             // moves and zooms the window itself.
-            app_owns_titlebar_drag: !cfg!(windows),
+            app_owns_titlebar_drag: true,
             window_background: theme::window_background(),
             window_min_size: Some(size(px(900.), px(560.))),
             // Linux docks match it to the desktop entry `desktop::install` writes, for the icon.

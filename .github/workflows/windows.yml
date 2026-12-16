@@ -2,9 +2,17 @@ name: Windows x64
 
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish this version to the fork
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths: [windows/VERSION]
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: loupe-windows-x64
@@ -12,6 +20,7 @@ concurrency:
 
 jobs:
   build:
+    if: github.repository == 'OneWilliam/loupe'
     runs-on: windows-2025
     timeout-minutes: 60
     env:
@@ -32,10 +41,20 @@ jobs:
           "GPUI_FXC_PATH=$($fxc.FullName)" >> $env:GITHUB_ENV
           rustup toolchain install
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo fmt --all --check
+          cargo fmt --all
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $version = (Get-Content windows/VERSION -Raw).Trim()
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Bad version" }
+          "LOUPE_VERSION=$version" >> $env:GITHUB_ENV
+          $manifest = (Get-Content Cargo.toml -Raw).Replace('version = "0.1.0"', ('version = "' + $version + '"'))
+          Set-Content Cargo.toml $manifest -NoNewline -Encoding utf8
+          $lock = (Get-Content Cargo.lock -Raw) -replace '(?m)(name = "loupe-[a-z-]+"\r?\nversion = ")0\.1\.0"', ('${1}' + $version + '"')
+          Set-Content Cargo.lock $lock -NoNewline -Encoding utf8
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-on-failure: true
+      - name: Test update integrity and progress
+        run: cargo test --release --locked -p loupe-update --lib
       - name: Build Loupe
         run: cargo build --locked --release --bin loupe
       - name: Verify and package Windows executable
@@ -60,9 +79,17 @@ jobs:
           "Source: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/tree/$env:GITHUB_SHA" |
             Set-Content dist/SOURCE.txt -Encoding ascii
           "Loupe.exe SHA-256: $hash" >> $env:GITHUB_STEP_SUMMARY
+      - name: Build and smoke-test the per-user installer
+        run: ./windows/package.ps1
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: Loupe-windows-x64
           path: dist/
           if-no-files-found: error
           retention-days: 30
+      - name: Publish Windows assets
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.publish)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v$env:LOUPE_VERSION" dist/Loupe.exe dist/Loupe-Setup-x64.exe dist/SHA256SUMS.txt --repo "$env:GITHUB_REPOSITORY" --target "$env:GITHUB_SHA" --title "Loupe $env:LOUPE_VERSION for Windows x64" --notes-file windows/RELEASE.md
